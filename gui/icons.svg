@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <!-- grx's icons (GUI_ICONS in le_extension.cmake): each <symbol id="cad-NAME"> becomes grx::icons::Icon::Name. -->
+  <symbol id="cad-congestion" viewBox="0 0 32 32"><g fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5H27V27H5Z" style="stroke:currentColor;fill:none"/><path d="M12.33 5V27M19.67 5V27M5 12.33H27M5 19.67H27" style="stroke:currentColor;fill:none;opacity:0.4"/><path d="M12.33 12.33H19.67V19.67H12.33Z" style="stroke:none;fill:currentColor"/><path d="M19.67 5H27V12.33H19.67Z" style="stroke:none;fill:currentColor;opacity:0.5"/></g></symbol>
+</svg>
