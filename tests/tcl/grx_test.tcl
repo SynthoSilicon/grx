@@ -125,6 +125,8 @@ expect "a rule's limits" [grx_get_layer_limits -rule non_default_rule:wide] "M2 
 update_net net:n2 -non_default_rule non_default_rule:wide
 expect "a net's from its rule" [grx_get_layer_limits -net n2] "M2 M3"
 expect_error "neither" "*either -nets or -rule*" {grx_limit_layers -lowest_layer M1 -highest_layer M2}
+expect_error "blank nets" "*either -nets or -rule*" {grx_limit_layers -nets { } -lowest_layer M1 -highest_layer M2}
+expect_error "a blank net" "*either -net or -rule*" {grx_get_layer_limits -net { }}
 expect_error "one layer" "*needs -highest_layer*" {grx_limit_layers -nets n1 -lowest_layer M1}
 expect_error "no such rule" "*no non-default rule narrow*" {grx_limit_layers -rule narrow -lowest_layer M1 -highest_layer M2}
 
@@ -144,6 +146,7 @@ expect "every cell is in one" [expr {[lindex $ranges 0 4] + [lindex $ranges 1 4]
 grx_show_congestion -ranges default
 expect "default ranges" [llength [grx_get_congestion_ranges]] 6
 grx_show_congestion -off
+expect_error "off and a view" "*not both*" {grx_show_congestion -off -view M1}
 
 # An edit makes the report say that it's older than the design.
 expect "routed" [grx_route -lowest_layer M1 -highest_layer M3] 0

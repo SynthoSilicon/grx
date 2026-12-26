@@ -460,16 +460,15 @@ namespace grx
     std::expected<std::size_t, std::string> clear(le::ext::ExtensionContext &ctx)
     {
         std::uint64_t database = 0;
+        le::LayoutId layout;
         std::vector<le::GlobalRouteId> ours;
         {
             le::ext::WriteView view = ctx.write("grx_clear");
             const le::Root &root = view.root();
-            const auto layout = [&]() -> le::LayoutId {
-                const std::vector<le::LayoutId> all = root.get_layout_ids();
-                return all.size() == 1 ? all.front() : view.current_layout();
-            }();
+            const std::vector<le::LayoutId> all = root.get_layout_ids();
+            layout = all.size() == 1 ? all.front() : view.current_layout();
             if (!root.get_layout(layout))
-                return std::unexpected(root.get_layout_ids().empty() ? "there is no layout" : "there are several layouts and none is current: use current_layout");
+                return std::unexpected(all.empty() ? "there is no layout" : "there are several layouts and none is current: use current_layout");
             for (const le::GlobalRouteId id : root.get_layout_global_routes(layout))
                 if (root.get_global_route(id)->source == kSource)
                     ours.push_back(id);
@@ -480,7 +479,10 @@ namespace grx
             }
             database = root.serial();
         }
-        with_state(ctx, database, [](State &state) { state.result.reset(); });
+        with_state(ctx, database, [&](State &state) {
+            if (state.result && state.result->congestion.layout == layout)
+                state.result.reset();
+        });
         ctx.request_redraw();
         return ours.size();
     }

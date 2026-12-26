@@ -122,7 +122,7 @@ proc grx_limit_layers {args} {
     grx::_help grx_limit_layers $args
     set options [grx::_options grx_limit_layers $args {-nets {} -rule {} -lowest_layer {} -highest_layer {}} {-remove}]
     dict with options {}
-    if {(${-nets} eq "") == (${-rule} eq "")} {
+    if {([llength ${-nets}] == 0) == (${-rule} eq "")} {
         error "grx_limit_layers: needs either -nets or -rule"
     }
     set lowest {}
@@ -151,7 +151,7 @@ proc grx_get_layer_limits {args} {
     grx::_help grx_get_layer_limits $args
     set options [grx::_options grx_get_layer_limits $args {-net {} -rule {}}]
     dict with options {}
-    if {(${-net} eq "") == (${-rule} eq "")} {
+    if {([llength ${-net}] == 0) == (${-rule} eq "")} {
         error "grx_get_layer_limits: needs either -net or -rule"
     }
     set net [grx::_nets grx_get_layer_limits ${-net}]
@@ -247,6 +247,9 @@ proc grx_show_congestion {args} {
     grx::_help grx_show_congestion $args
     set options [grx::_options grx_show_congestion $args {-view {} -ranges {} -opacity {}} {-off}]
     dict with options {}
+    if {${-off} && ${-view} ne ""} {
+        error "grx_show_congestion: give -view or -off, not both"
+    }
     set opacity -1
     if {${-opacity} ne ""} {
         set opacity [grx::_number grx_show_congestion -opacity ${-opacity}]
@@ -259,7 +262,7 @@ proc grx_show_congestion {args} {
     return
 }
 register_command_help grx_show_congestion \
-    "grx_show_congestion \[-view worst|horizontal|vertical|layer\] \[-ranges ranges | default\] \[-opacity number\] \[-off\] \[-help\] - Shows the congestion map over the layout" \
+    "grx_show_congestion \[-view worst|horizontal|vertical|layer | -off\] \[-ranges ranges | default\] \[-opacity number\] \[-help\] - Shows the congestion map over the layout" \
     "Draws how full each grid cell was after the last grx_route over its layout, with a color for each range of percentages of the open tracks. What isn't given stays as it was. The Congestion window has the same settings." \
     {
         {-view {type str required 0 description {What a cell's color is about: its fullest layer (worst), its horizontal or vertical layers together, or one layer, by name or token}}}

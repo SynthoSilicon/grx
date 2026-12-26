@@ -206,6 +206,8 @@ namespace
         grx::MapSettings map = ctx.with_data<grx::State>([](const grx::State &state) { return state.map; });
         bool changed = ImGui::Checkbox("Show the map", &map.on);
         changed |= shown_combo(map, window.result->congestion);
+        if (map.shown == grx::Shown::LAYER && std::ranges::find(window.result->congestion.layers, map.layer, &grx::Congestion::Layer::name) == window.result->congestion.layers.end())
+            ImGui::TextWrapped("%s", std::format("The last routing didn't use layer {}, so the map is empty.", map.layer).c_str());
         float opacity = float(map.opacity * 100.0);
         if (ImGui::SliderFloat("Opacity", &opacity, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
         {

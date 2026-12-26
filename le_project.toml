@@ -7,7 +7,7 @@ name = "grx"
 [layout_engine]
 github = "SynthoSilicon/layout_engine"
 # GlobalRoute isn't in a release yet: pinned by commit.
-rev = "67f212016074b5e3acaac0a1b28644c876e13b9b"
+rev = "0316555c7c16c6f1711a8053270e35880943bd1e"
 allow_unsigned = true
 
 [build]

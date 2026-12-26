@@ -111,10 +111,11 @@ namespace grx
     /// nothing changes.
     std::expected<Report, std::string> route(le::ext::ExtensionContext &ctx, const Options &options);
 
-    /// @brief Removes the routes grx made for the current layout; says how many.
+    /// @brief Removes the routes grx made for the current layout, and its
+    /// congestion; says how many.
     std::expected<std::size_t, std::string> clear(le::ext::ExtensionContext &ctx);
 
     /// @brief What the last route() left; null if there was none for this
-    /// database, or clear() came after it.
+    /// database, or clear() came after it for the same layout.
     std::shared_ptr<const Result> last_result(const le::ext::ExtensionContext &ctx, const le::ext::ReadView &view);
 }

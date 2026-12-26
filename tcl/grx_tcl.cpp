@@ -161,6 +161,8 @@ int grx_layer_limits_cmd(const char *net, const char *rule)
         const auto nets = nets_of(view, net);
         if (!nets)
             return std::unexpected(nets.error());
+        if (nets->empty())
+            return std::unexpected("no net was given");
         // Seen from the top of the design it is in.
         const le::OccurrenceOf<le::NetId> &wanted = nets->front();
         const le::InstanceData *first = wanted.occurrence.path.empty() ? nullptr : root.get_instance(wanted.occurrence.path.front());
@@ -168,7 +170,10 @@ int grx_layer_limits_cmd(const char *net, const char *rule)
         const auto flat = view.connectivity(root.get_schematic(schematic)->design);
         if (!flat)
             return std::unexpected(flat.error());
-        return grx::limits_of(limits, root, **flat, (*flat)->net(wanted));
+        const le::FlatConnectivity::Index at = (*flat)->net(wanted);
+        if (at == le::FlatConnectivity::none)
+            return std::unexpected("the net isn't in the flattened design");
+        return grx::limits_of(limits, root, **flat, at);
     };
     return finish(ctx, look().transform([](const std::optional<grx::LayerNames> &found) {
         return Buffers{.result = found ? found->lowest + " " + found->highest : std::string(), .last_error = {}, .messages = {}};

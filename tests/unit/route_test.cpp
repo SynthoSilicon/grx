@@ -211,6 +211,23 @@ TEST_F(Routing, ClearRemovesRoutesAndCongestion)
     EXPECT_EQ(last_result(chip.ctx, chip.session.read()), nullptr);
 }
 
+TEST_F(Routing, ClearingAnotherLayoutKeepsTheCongestion)
+{
+    pair("n", {0, 0}, {20000, 0});
+    run();
+    {
+        le::WriteView view = chip.session.write("edit");
+        const le::DesignId other = ok(view.create_design({.library = chip.library, .name = "other"}));
+        ok(view.create_layout({.design = other}));
+        ok(view.open_layout(other));
+    }
+    EXPECT_EQ(ok(clear(chip.ctx)), 0u);
+    EXPECT_NE(last_result(chip.ctx, chip.session.read()), nullptr);
+    ok(chip.session.write("edit").open_layout(chip.top));
+    EXPECT_EQ(ok(clear(chip.ctx)), 1u);
+    EXPECT_EQ(last_result(chip.ctx, chip.session.read()), nullptr);
+}
+
 TEST_F(Routing, CongestionIsWhatTheReportAddsUp)
 {
     many(150);
