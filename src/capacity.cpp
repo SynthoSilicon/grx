@@ -1,8 +1,6 @@
 #include "grx/capacity.hpp"
 
-#include <oneapi/tbb/blocked_range.h>
-#include <oneapi/tbb/parallel_for.h>
-#include <oneapi/tbb/task_arena.h>
+#include "parallel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,19 +15,6 @@ namespace grx
     {
         // Each cell's stretch of a track is looked at in this many parts.
         constexpr std::int64_t kParts = 16;
-
-        template <class Each>
-        void in_parallel(std::size_t count, std::size_t grain, const Each &each)
-        {
-            // Isolated: while it waits, this thread must not start another
-            // task that wants the session's lock.
-            oneapi::tbb::this_task_arena::isolate([&] {
-                oneapi::tbb::parallel_for(oneapi::tbb::blocked_range<std::size_t>(0, count, grain), [&](const auto &range) {
-                    for (std::size_t i = range.begin(); i != range.end(); ++i)
-                        each(i);
-                });
-            });
-        }
 
         le::Rect turned(const Transform &transform, const le::Rect &rect)
         {

@@ -18,7 +18,8 @@ in the way of the others.
 
 Cells are square, 15 tracks of the finest layer routed on, or as many as
 `-cell_tracks` says, or `-cell_size` microns. Smaller cells show congestion in
-more detail and take longer. The last column and row take what is left of the
+more detail and take longer: up to 64 million cells work, which is a die of about
+17 by 17 mm with cells of 2.1 um. The last column and row take what is left of the
 die, so they are half to one and a half times as wide as the others.
 
 ## Open tracks
@@ -48,7 +49,9 @@ or spacing, or if it has shield nets.
    are put on layers together, with few bends and vias. Fuller cells cost more,
    which spreads the wires over the layers.
 2. Nets through overfull cells are taken out and routed again, free to go
-   anywhere near. Each round makes the cells that are still overfull cost more.
+   anywhere near. Of a net longer than 128 cells, just the parts round the
+   overfull cells are. Each round makes the cells that are still overfull cost
+   more.
 3. It stops when no cell is overfull, after `-rounds`, or when four rounds have
    brought little. The round with the least overflow is kept.
 
@@ -80,8 +83,9 @@ one undo step.
 
 `grx_show_congestion`, the toolbar's Congest button or the Congestion window
 turn it on. It colors each grid cell by the percentage of its open tracks in
-use: of its fullest layer, of its horizontal or vertical layers together, or of
-one layer.
+use on its fullest layer. The window has a switch for each layer and one for all
+of them, and `-layers` takes a list, `all` or `none`: only the layers that are
+switched on count.
 
 A range of percentages has a color. A cell is in a range when it is above the
 range's start, up to and including its end, so the range from 100 has just the
@@ -91,8 +95,8 @@ overfull cells. In the window each range can be:
 - given another color, start or end; one that touches its neighbor moves it too
 - split in two, or removed
 
-The number of cells in each range is beside it. The ranges are saved with the
-Settings panel's Save. Zoomed far out, a pixel shows the fullest of its cells
+The number of cells in each range is beside it. There can be 32 ranges. They
+are saved with the Settings panel's Save, and the layers aren't. Zoomed far out, a pixel shows the fullest of its cells
 that have a color.
 
 The window says so when the design was edited after the routing: the map isn't

@@ -29,9 +29,13 @@ namespace grx
         friend bool operator==(const Range &, const Range &) = default;
     };
 
+    /// @brief The most ranges a map can have.
+    inline constexpr std::size_t kMostRanges = 32;
+
     std::vector<Range> default_ranges();
     /// @brief An error unless each range ends above its start and the next one
-    /// starts there or later. What is between two ranges has no color.
+    /// starts there or later, and there are no more than kMostRanges. What is
+    /// between two ranges has no color.
     std::expected<void, std::string> check_ranges(std::span<const Range> ranges);
 
     /// @brief Edits of one range that keep the rest in order. An end that
@@ -43,30 +47,24 @@ namespace grx
     /// no end.
     void split_range(std::vector<Range> &ranges, std::size_t index);
 
-    /// @brief What a cell's color is about.
-    enum class Shown
-    {
-        WORST,      // its fullest layer
-        HORIZONTAL, // its horizontal layers together
-        VERTICAL,   // its vertical layers together
-        LAYER,      // one layer
-    };
-
     struct MapSettings
     {
         bool on = false;
-        Shown shown = Shown::WORST;
-        std::string layer; // for Shown::LAYER
+        /// @brief The layers to leave out, by name: a cell's color is that of
+        /// the fullest of the others. A layer that is new in the next routing
+        /// is therefore shown.
+        std::vector<std::string> hidden;
         std::vector<Range> ranges = default_ranges();
         double opacity = 0.6; // 0 to 1
 
         friend bool operator==(const MapSettings &, const MapSettings &) = default;
     };
 
-    /// @brief How full each cell is, in percent of its open tracks: by row,
-    /// then column. Infinity where wires are in a cell with nothing open, and
-    /// -1 where there is nothing at all, or `layer` isn't one routed on.
-    std::vector<float> percent_used(const Congestion &congestion, Shown shown, const std::string &layer = {});
+    /// @brief How full each cell is, in percent of the open tracks of its
+    /// fullest layer that isn't hidden: by row, then column. Infinity where
+    /// wires are in a cell with nothing open, and -1 where there is nothing at
+    /// all.
+    std::vector<float> percent_used(const Congestion &congestion, std::span<const std::string> hidden = {});
 
     /// @brief An error for ranges that check_ranges refuses, or an opacity
     /// outside 0 to 1.

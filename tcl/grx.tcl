@@ -245,11 +245,15 @@ proc grx::_range {range} {
 
 proc grx_show_congestion {args} {
     grx::_help grx_show_congestion $args
-    set options [grx::_options grx_show_congestion $args {-view {} -ranges {} -opacity {}} {-off}]
+    set options [grx::_options grx_show_congestion $args {-layers {} -ranges {} -opacity {}} {-off}]
     dict with options {}
-    if {${-off} && ${-view} ne ""} {
-        error "grx_show_congestion: give -view or -off, not both"
+    if {"-layers" in $args && [llength ${-layers}] == 0} {
+        error "grx_show_congestion: -layers takes all, none or a list of layers"
     }
+    if {${-off} && [llength ${-layers}] > 0} {
+        error "grx_show_congestion: give -layers or -off, not both"
+    }
+    set layers [join [lmap layer ${-layers} {grx::_name layer $layer}] "\n"]
     set opacity -1
     if {${-opacity} ne ""} {
         set opacity [grx::_number grx_show_congestion -opacity ${-opacity}]
@@ -258,14 +262,14 @@ proc grx_show_congestion {args} {
     if {$ranges ne "default"} {
         set ranges [join [lmap range $ranges {grx::_range $range}] "\n"]
     }
-    grx::_finish grx_show_congestion [grx_show_congestion_cmd [expr {!${-off}}] [grx::_name layer ${-view}] $ranges $opacity]
+    grx::_finish grx_show_congestion [grx_show_congestion_cmd [expr {!${-off}}] $layers $ranges $opacity]
     return
 }
 register_command_help grx_show_congestion \
-    "grx_show_congestion \[-view worst|horizontal|vertical|layer | -off\] \[-ranges ranges | default\] \[-opacity number\] \[-help\] - Shows the congestion map over the layout" \
+    "grx_show_congestion \[-layers layers|all|none | -off\] \[-ranges ranges | default\] \[-opacity number\] \[-help\] - Shows the congestion map over the layout" \
     "Draws how full each grid cell was after the last grx_route over its layout, with a color for each range of percentages of the open tracks. What isn't given stays as it was. The Congestion window has the same settings." \
     {
-        {-view {type str required 0 description {What a cell's color is about: its fullest layer (worst), its horizontal or vertical layers together, or one layer, by name or token}}}
+        {-layers {type str required 0 description {The layers to show, by name or token, or all or none. A cell's color is that of the fullest of them}}}
         {-ranges {type str required 0 description {The ranges, lowest first, each {start end color} or {start end color on|off}: percentages, with inf for no end, and #rrggbb. A cell is in a range when it is above its start, up to and including its end. default brings back the first ones}}}
         {-opacity {type double required 0 description {From 0, clear, to 1, solid (0.6 to begin with)}}}
         {-off {type flag required 0 description {Hide the map}}}

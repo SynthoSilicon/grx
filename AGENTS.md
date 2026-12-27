@@ -295,6 +295,9 @@ and draws how full the grid is. `docs/ROUTING.md` says how, for users.
 - **The same problem gives the same routes** with any number of threads. Nets
   routed at the same time are in squares of the grid that don't touch, and
   tracks in use are whole numbers of 1/1024, so taking a net out is exact.
+- **Long nets** are routed again only in windows round their overfull cells
+  (`PartRouter`). A search over the whole of a die-wide net takes seconds, and
+  all nets it crosses wait for it.
 - **Saved values:** `MapCache` keeps what the map draws, with everything it
   depends on in its keys. A new one needs a key, and a test in
   `tests/unit/map_test.cpp` that changes only that.

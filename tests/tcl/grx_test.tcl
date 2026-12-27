@@ -135,18 +135,33 @@ expect_error "all of a layer" "*" {grx_hold_back -layer M1 -share 1}
 expect_error "no share" "*needs -share*" {grx_hold_back -layer M1}
 
 # The congestion map, on the 17 by 7 cells of the last routing.
-expect_error "no such view" "*M9 isn't a layer*" {grx_show_congestion -view M9}
+expect_error "no such layer" "*M9 isn't a layer*" {grx_show_congestion -layers {M1 M9}}
+expect_error "no layers" "*all, none or a list*" {grx_show_congestion -layers {}}
 expect_error "overlap" "*starts before*" {grx_show_congestion -ranges {{0 60 #112233} {50 80 #445566}}}
 expect_error "color" "*#rrggbb*" {grx_show_congestion -ranges {{0 60 red}}}
 expect_error "opacity" "*from 0 to 1*" {grx_show_congestion -opacity 2}
-grx_show_congestion -view M1 -ranges {{0 50 #112233 off} {50 inf #445566}} -opacity 0.5
+grx_show_congestion -layers M1 -ranges {{0 50 #112233 off} {50 inf #445566}} -opacity 0.5
 set ranges [grx_get_congestion_ranges]
 expect "ranges" [lmap range $ranges {lrange $range 0 3}] {{0 50 #112233 off} {50 inf #445566 on}}
 expect "every cell is in one" [expr {[lindex $ranges 0 4] + [lindex $ranges 1 4]}] 119
+proc cells {} {
+    set cells 0
+    foreach range [grx_get_congestion_ranges] {incr cells [lindex $range 4]}
+    return $cells
+}
+grx_show_congestion -layers none
+expect "no layer" [cells] 0
+grx_show_congestion -opacity 0.7
+expect "still none" [cells] 0
+grx_show_congestion -layers {layer:M1 M2}
+expect "two layers" [cells] 119
+grx_show_congestion -layers none
+grx_show_congestion -layers all
+expect "all layers" [cells] 119
 grx_show_congestion -ranges default
 expect "default ranges" [llength [grx_get_congestion_ranges]] 6
 grx_show_congestion -off
-expect_error "off and a view" "*not both*" {grx_show_congestion -off -view M1}
+expect_error "off and layers" "*not both*" {grx_show_congestion -off -layers M1}
 
 # An edit makes the report say that it's older than the design.
 expect "routed" [grx_route -lowest_layer M1 -highest_layer M3] 0

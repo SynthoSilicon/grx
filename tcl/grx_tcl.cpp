@@ -209,10 +209,11 @@ int grx_clear_cmd()
     return finish(ctx, grx::clear(ctx).transform([](std::size_t count) { return Buffers{.result = std::to_string(count), .last_error = {}, .messages = {}}; }));
 }
 
-// `shown` is worst, horizontal, vertical or a layer's name, or empty for what
-// it was, as is an opacity below 0. `ranges` has one on each line, its start,
-// end, color in hex and 1 or 0; empty leaves them, and "default" resets them.
-int grx_show_congestion_cmd(int on, const char *shown, const char *ranges, double opacity)
+// `layers` has the name of one to show on each line, or is "all" or "none", or
+// empty for what it was, as is an opacity below 0. `ranges` has one on each
+// line, its start, end, color in hex and 1 or 0; empty leaves them, and
+// "default" resets them.
+int grx_show_congestion_cmd(int on, const char *layers, const char *ranges, double opacity)
 {
     le::ext::ExtensionContext ctx = context();
     grx::MapSettings map = grx::map_settings(ctx);
@@ -222,19 +223,20 @@ int grx_show_congestion_cmd(int on, const char *shown, const char *ranges, doubl
         const auto result = grx::last_result(ctx, ctx.read());
         if (!result)
             return finish(ctx, std::unexpected("nothing is routed yet: use grx_route"));
-        const std::string wanted = *shown ? shown : map.shown == grx::Shown::LAYER ? map.layer : "";
-        if (wanted == "worst")
-            map.shown = grx::Shown::WORST;
-        else if (wanted == "horizontal")
-            map.shown = grx::Shown::HORIZONTAL;
-        else if (wanted == "vertical")
-            map.shown = grx::Shown::VERTICAL;
-        else if (!wanted.empty())
+        const std::string_view wanted = layers;
+        if (!wanted.empty())
+            map.hidden.clear();
+        if (!wanted.empty() && wanted != "all")
         {
-            if (std::ranges::find(result->congestion.layers, wanted, &grx::Congestion::Layer::name) == result->congestion.layers.end())
-                return finish(ctx, std::unexpected(std::format("{} isn't a layer of the last routing: give -view worst, horizontal, vertical or one of its layers", wanted)));
-            map.shown = grx::Shown::LAYER;
-            map.layer = wanted;
+            for (const grx::Congestion::Layer &layer : result->congestion.layers)
+                map.hidden.push_back(layer.name);
+            std::istringstream lines(wanted == "none" ? "" : layers);
+            for (std::string layer; std::getline(lines, layer);)
+            {
+                if (std::ranges::find(result->congestion.layers, layer, &grx::Congestion::Layer::name) == result->congestion.layers.end())
+                    return finish(ctx, std::unexpected(std::format("{} isn't a layer of the last routing", layer)));
+                std::erase(map.hidden, layer);
+            }
         }
     }
     if (std::string_view(ranges) == "default")

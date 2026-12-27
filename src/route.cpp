@@ -182,15 +182,17 @@ namespace grx
                 if (!std::isfinite(cell) || cell < 2.0 * double(pitch))
                     return std::unexpected(std::format("a grid cell needs to be at least 2 tracks wide, {:g} um", 2.0 * double(pitch) / congestion.dbu_per_um));
                 const double count = double(die->ur.x - die->ll.x) / cell * (double(die->ur.y - die->ll.y) / cell);
-                constexpr double kMostCells = 16e6;
+                // They take some 15 GB with six layers, while it runs.
+                constexpr double kMostCells = 64e6;
                 const double across = double(std::max(die->ur.x - die->ll.x, die->ur.y - die->ll.y)) / cell;
                 constexpr double kMostAcross = 60000.0; // Piece has 16 bits for each
                 if (across > kMostAcross)
                     return std::unexpected(std::format("grid cells of {:g} um make {:.0f} of them in a row, and up to {:.0f} work: make them larger",
                                                        cell / congestion.dbu_per_um, across, kMostAcross));
                 if (count > kMostCells)
-                    return std::unexpected(std::format("grid cells of {:g} um make {:.0f} million of them, and up to {:.0f} million work: make them larger",
-                                                       cell / congestion.dbu_per_um, count / 1e6, kMostCells / 1e6));
+                    return std::unexpected(std::format("grid cells of {:g} um make {:.0f} million of them, and up to {:.0f} million work: make them {:.1f} um or larger",
+                                                       cell / congestion.dbu_per_um, count / 1e6, kMostCells / 1e6,
+                                                       std::ceil(10.0 * cell * std::sqrt(count / kMostCells) / congestion.dbu_per_um) / 10.0));
                 congestion.layout = plan_.layout;
                 // A die shorter than half a cell still has one.
                 congestion.grid = Grid(*die, std::llround(std::min(cell, double(std::max(die->ur.x - die->ll.x, die->ur.y - die->ll.y)))));
@@ -452,7 +454,10 @@ namespace grx
         }
         add_up(*plan);
         const auto result = std::make_shared<const Result>(std::move(plan->congestion), std::move(plan->report), version);
-        with_state(ctx, database, [&](State &state) { state.result = result; });
+        with_state(ctx, database, [&](State &state) {
+            state.result = result;
+            state.map_cache = {}; // it holds the last result, a gigabyte for a large die
+        });
         ctx.request_redraw(); // the congestion map
         return result->report;
     }
@@ -480,8 +485,10 @@ namespace grx
             database = root.serial();
         }
         with_state(ctx, database, [&](State &state) {
-            if (state.result && state.result->congestion.layout == layout)
-                state.result.reset();
+            if (!state.result || state.result->congestion.layout != layout)
+                return;
+            state.result.reset();
+            state.map_cache = {};
         });
         ctx.request_redraw();
         return ours.size();

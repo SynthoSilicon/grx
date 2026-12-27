@@ -32,18 +32,22 @@ namespace
         return result;
     }
 
+    /// All 3 by 2 cells, a pixel for each.
+    constexpr MapPart kWhole{.columns = 3, .rows = 2};
+
     std::vector<Range> two() { return {{0.0, 50.0, 0x0000FF}, {50.0, kNoEnd, 0xFF0000}}; }
 }
 
-TEST(Map, PercentOfTheFullestLayerOfADirectionAndOfOneLayer)
+TEST(Map, PercentOfTheFullestLayerThatIsntHidden)
 {
     const Congestion congestion = small()->congestion;
     const float over = std::numeric_limits<float>::infinity(); // wires where nothing is open
-    EXPECT_EQ(percent_used(congestion, Shown::WORST), (std::vector<float>{50, 100, 110, 0, -1, over}));
-    EXPECT_EQ(percent_used(congestion, Shown::HORIZONTAL), (std::vector<float>{20, 40, 95, 0, -1, over}));
-    EXPECT_EQ(percent_used(congestion, Shown::VERTICAL), (std::vector<float>{25, 25, 25, 0, -1, -1}));
-    EXPECT_EQ(percent_used(congestion, Shown::LAYER, "H2"), (std::vector<float>{10, 20, 90, 0, -1, -1}));
-    EXPECT_EQ(percent_used(congestion, Shown::LAYER, "M9"), std::vector<float>(6, -1.0f));
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(percent_used(congestion), (std::vector<float>{50, 100, 110, 0, -1, over}));
+    EXPECT_EQ(percent_used(congestion, Names{"H"}), (std::vector<float>{25, 25, 90, 0, -1, -1}));
+    EXPECT_EQ(percent_used(congestion, Names{"H", "V"}), (std::vector<float>{10, 20, 90, 0, -1, -1}));
+    EXPECT_EQ(percent_used(congestion, Names{"H2", "M9"}), (std::vector<float>{50, 100, 110, 0, -1, over})) << "M9 is a layer of another design";
+    EXPECT_EQ(percent_used(congestion, Names{"V", "H2", "H"}), std::vector<float>(6, -1.0f));
 }
 
 TEST(Map, ARangeHoldsItsEndAndNotItsStart)
@@ -69,6 +73,12 @@ TEST(Map, RefusesRangesOutOfOrder)
     EXPECT_FALSE(check_ranges(std::vector<Range>{{-1, 60, 0}}));
     EXPECT_FALSE(check_ranges(std::vector<Range>{{0, std::nan(""), 0}}));
     EXPECT_FALSE(check_ranges(std::vector<Range>{{0, kNoEnd, 0}, {50, 80, 0}}));
+    std::vector<Range> many;
+    for (std::size_t i = 0; i < kMostRanges; ++i)
+        many.push_back({double(i), double(i + 1), 0});
+    EXPECT_TRUE(check_ranges(many));
+    many.push_back({double(kMostRanges), kNoEnd, 0});
+    EXPECT_FALSE(check_ranges(many));
 }
 
 TEST(Map, MovingAnEndTakesTheTouchingRangeWithIt)
@@ -100,57 +110,83 @@ TEST(Map, SplitsARange)
 TEST(MapCache, FollowsTheRouting)
 {
     MapCache cache;
-    MapSettings settings{.ranges = two()};
+    const MapSettings settings{.ranges = two()};
     auto result = small();
     EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{2, 3}));
-    const auto image = cache.image(result, settings, 1);
+    const auto image = cache.image(result, settings, kWhole);
     auto other = small();
     std::ranges::fill(other->congestion.used, 0.0f);
-    EXPECT_EQ(cache.percent(other, settings), (std::vector<float>{0, 0, 0, 0, -1, -1}));
+    EXPECT_NE(cache.image(other, settings, kWhole)->pixels, image->pixels);
     EXPECT_EQ(cache.counts(other, settings), (std::vector<std::size_t>{4, 0}));
-    EXPECT_NE(cache.image(other, settings, 1)->pixels, image->pixels);
+    EXPECT_EQ(cache.percent(other, settings), (std::vector<float>{0, 0, 0, 0, -1, -1}));
 }
 
-TEST(MapCache, FollowsWhatIsShown)
+TEST(MapCache, FollowsTheHiddenLayers)
 {
     MapCache cache;
     MapSettings settings{.ranges = two()};
     const auto result = small();
     EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{2, 3}));
-    const auto image = cache.image(result, settings, 1);
-    settings.shown = Shown::VERTICAL;
-    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{4, 0}));
-    EXPECT_NE(cache.image(result, settings, 1)->pixels, image->pixels);
-    settings.shown = Shown::LAYER;
-    settings.layer = "H";
-    EXPECT_EQ(cache.percent(result, settings)[2], 110.0f);
-    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{2, 3}));
-    settings.layer = "H2";
-    EXPECT_EQ(cache.percent(result, settings)[2], 90.0f);
+    const auto image = cache.image(result, settings, kWhole);
+    settings.hidden = {"H"};
+    EXPECT_NE(cache.image(result, settings, kWhole)->pixels, image->pixels);
     EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{3, 1}));
+    EXPECT_EQ(cache.percent(result, settings)[2], 90.0f);
+    settings.hidden = {"H", "V", "H2"};
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels, std::vector<std::uint32_t>(6, 0u));
+    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{0, 0}));
+    settings.hidden.clear();
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels, image->pixels);
 }
 
-TEST(MapCache, FollowsTheRangesOpacityAndStep)
+TEST(MapCache, FollowsTheEndsOfTheRanges)
 {
     MapCache cache;
     MapSettings settings{.ranges = two(), .opacity = 1.0};
     const auto result = small();
-    EXPECT_EQ(cache.image(result, settings, 1)->pixels,
-              (std::vector<std::uint32_t>{0xFF0000FF, 0xFFFF0000, 0xFFFF0000, 0xFFFF0000, 0xFF0000FF, 0, 0xFFFF0000, 0xFFFF0000, 0xFF0000FF, 0, 0xFFFF0000, 0xFFFF0000}));
-    settings.ranges[0].to = settings.ranges[1].from = 100.0;
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels, (std::vector<std::uint32_t>{0xFF0000FF, 0xFFFF0000, 0xFFFF0000, 0xFF0000FF, 0, 0xFFFF0000}));
+    settings.ranges[0].to = 100.0;
+    settings.ranges[1].from = 100.0;
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[1], 0xFF0000FF);
     EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{3, 2}));
-    EXPECT_EQ(cache.image(result, settings, 1)->pixels[1], 0xFF0000FF);
+    settings.ranges[1].to = 120.0;
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[5], 0u);
+    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{3, 1}));
+    settings.ranges.pop_back();
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[2], 0u);
+    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{3}));
+}
+
+TEST(MapCache, FollowsTheColorsSwitchesAndOpacity)
+{
+    MapCache cache;
+    MapSettings settings{.ranges = two(), .opacity = 1.0};
+    const auto result = small();
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[0], 0xFF0000FF);
     settings.ranges[0].color = 0x00FF00;
-    EXPECT_EQ(cache.image(result, settings, 1)->pixels[1], 0xFF00FF00);
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[0], 0xFF00FF00);
     settings.ranges[0].on = false;
-    EXPECT_EQ(cache.image(result, settings, 1)->pixels[1], 0u);
-    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{3, 2})) << "switched off, and still counted";
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[0], 0u);
+    EXPECT_EQ(cache.counts(result, settings), (std::vector<std::size_t>{2, 3})) << "switched off, and still counted";
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[1], 0xFFFF0000);
     settings.opacity = 0.5;
-    EXPECT_EQ(cache.image(result, settings, 1)->pixels[2], 0x80800000);
-    const auto coarse = cache.image(result, settings, 2);
-    EXPECT_EQ(coarse->columns, 2u);
-    EXPECT_EQ(coarse->rows, 2u);
-    EXPECT_EQ(coarse->pixels, (std::vector<std::uint32_t>{0, 0x80800000, 0, 0x80800000})) << "the fullest cell that has a color";
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels[1], 0x80800000);
+}
+
+TEST(MapCache, FollowsThePart)
+{
+    MapCache cache;
+    MapSettings settings{.ranges = two(), .opacity = 1.0};
+    const auto result = small();
+    const std::uint32_t red = 0xFFFF0000, blue = 0xFF0000FF;
+    EXPECT_EQ(cache.image(result, settings, kWhole)->pixels, (std::vector<std::uint32_t>{blue, red, red, blue, 0, red}));
+    EXPECT_EQ(cache.image(result, settings, {.column = 1, .row = 1, .columns = 2, .rows = 1})->pixels, (std::vector<std::uint32_t>{0, red}));
+    EXPECT_EQ(cache.image(result, settings, {.columns = 4, .rows = 3})->pixels, (std::vector<std::uint32_t>{blue, red, red, red, blue, 0, red, red, blue, 0, red, red}))
+        << "past the grid, the last ones again";
+    EXPECT_EQ(cache.image(result, settings, {.level = 1, .columns = 2, .rows = 1})->pixels, (std::vector<std::uint32_t>{red, red})) << "the fullest of the cells";
+    settings.ranges[1].on = false;
+    EXPECT_EQ(cache.image(result, settings, {.level = 1, .columns = 2, .rows = 1})->pixels, (std::vector<std::uint32_t>{blue, 0})) << "that have a color";
+    EXPECT_EQ(cache.image(result, settings, {.level = 2, .columns = 1, .rows = 1})->pixels, (std::vector<std::uint32_t>{blue}));
 }
 
 namespace
@@ -189,7 +225,7 @@ namespace
             const le::ReadView view = chip.session.read();
             const auto result = last_result(chip.ctx, view);
             const Grid &grid = result->congestion.grid;
-            const std::vector<float> percent = percent_used(result->congestion, Shown::WORST);
+            const std::vector<float> percent = percent_used(result->congestion, map.hidden);
             int red = 0, blue = 0, wrong = 0;
             for (int y = 0; y < frame.height; ++y)
                 for (int x = 0; x < frame.width; ++x)
@@ -231,6 +267,60 @@ TEST_F(OnShow, FollowsAMirroredAndAZoomedView)
     EXPECT_GT(look().first, 1000);
 }
 
+TEST_F(OnShow, FollowsTheLayersThatAreSwitchedOn)
+{
+    map.hidden = {"M2"};
+    ok(set_map_settings(chip.ctx, map));
+    const auto up = look();
+    map.hidden = {"M3"};
+    ok(set_map_settings(chip.ctx, map));
+    EXPECT_NE(look(), up);
+    map.hidden = {"M2", "M3"};
+    ok(set_map_settings(chip.ctx, map));
+    EXPECT_LT(look().first, 100);
+}
+
+TEST_F(OnShow, ZoomedOutAPixelHasTheColorOfItsFullestCell)
+{
+    // The design in 40 by 20 pixels or so, a few cells to each.
+    ok(route(chip.ctx, {.lowest = "M2", .highest = "M3", .cell_um = 0.4}));
+    {
+        le::WriteView view = chip.session.write();
+        view.set_viewport_size(40, 20);
+        view.fit_rect({{0, 0}, {41000, 20000}});
+    }
+    const le::RenderedFrame frame = chip.session.renderer().render();
+    const le::ReadView view = chip.session.read();
+    const auto result = last_result(chip.ctx, view);
+    const Grid &grid = result->congestion.grid;
+    const std::vector<float> percent = percent_used(result->congestion);
+    const auto is_red = [&](int x, int y) {
+        const std::uint8_t *pixel = frame.data + std::size_t(y) * frame.row_bytes + std::size_t(x) * 4;
+        return pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0;
+    };
+    // Every cell in the red range has a red pixel no more than two away.
+    std::size_t cells = 0, lost = 0;
+    for (std::uint32_t row = 0; row < grid.rows; ++row)
+        for (std::uint32_t column = 0; column < grid.columns; ++column)
+        {
+            if (!(percent[std::size_t(row) * grid.columns + column] > 5.0f))
+                continue;
+            ++cells;
+            const le::Rect box = grid.box(column, row);
+            bool found = false;
+            for (int y = 0; y < frame.height && !found; ++y)
+                for (int x = 0; x < frame.width && !found; ++x)
+                {
+                    const le::Point at = view.pixel_to_dbu(x, y), next = view.pixel_to_dbu(x + 2, y + 2);
+                    const std::int64_t near = std::abs(next.x - at.x);
+                    found = is_red(x, y) && at.x >= box.ll.x - near && at.x <= box.ur.x + near && at.y >= box.ll.y - near && at.y <= box.ur.y + near;
+                }
+            lost += !found;
+        }
+    EXPECT_GT(cells, 100u);
+    EXPECT_EQ(lost, 0u);
+}
+
 TEST_F(OnShow, DrawsNothingWhenOffOrOverAnotherLayout)
 {
     map.on = false;
@@ -261,27 +351,40 @@ TEST_F(OnShow, DrawsNothingWhenOffOrOverAnotherLayout)
 TEST_F(OnShow, ClearingTheRoutesTakesTheMapAway)
 {
     EXPECT_EQ(cells_in_ranges(chip.ctx, chip.session.read()).size(), 2u);
+    look();
+    const std::weak_ptr<const Result> result = last_result(chip.ctx, chip.session.read());
     ok(clear(chip.ctx));
+    EXPECT_TRUE(result.expired()) << "its memory is free again";
     EXPECT_TRUE(cells_in_ranges(chip.ctx, chip.session.read()).empty());
     EXPECT_FALSE(chip.session.renderer().render().empty());
+}
+
+TEST_F(OnShow, RoutingAgainFreesTheLastResultWithoutDrawingTheMap)
+{
+    look();
+    const std::weak_ptr<const Result> result = last_result(chip.ctx, chip.session.read());
+    ok(route(chip.ctx, {.lowest = "M2", .highest = "M3", .cell_um = 3.0}));
+    EXPECT_TRUE(result.expired());
+    look();
 }
 
 TEST(MapSettings, AreSavedAndLoaded)
 {
     Chip chip;
     const le::ext::SettingsSection &section = le::ext::registry().settings().at("grx");
-    const MapSettings saved{.on = true, .shown = Shown::VERTICAL, .ranges = {{5, 50.5, 0x010203, false}, {60, kNoEnd, 0xFFFFFF}}, .opacity = 0.25};
+    const MapSettings saved{.on = true, .hidden = {"M2"}, .ranges = {{5, 50.5, 0x010203, false}, {60, kNoEnd, 0xFFFFFF}}, .opacity = 0.25};
     ok(set_map_settings(chip.ctx, saved));
     const nlohmann::json json = section.save(chip.ctx);
 
     Chip other;
     section.load(other.ctx, nlohmann::json::parse(json.dump()), 1);
     MapSettings expected = saved;
-    expected.on = false; // for the design that was open
+    expected.on = false; // these are for the design that was open
+    expected.hidden.clear();
     EXPECT_EQ(map_settings(other.ctx), expected);
 
     // What makes no sense leaves the settings alone.
-    for (const char *bad : {R"({"ranges": [{"from": 50, "to": 20, "color": "#000000"}]})", R"({"opacity": 7})", R"({"ranges": [3]})", R"({"ranges": 3, "shown": 4})",
+    for (const char *bad : {R"({"ranges": [{"from": 50, "to": 20, "color": "#000000"}]})", R"({"opacity": 7})", R"({"ranges": [3]})", R"({"ranges": 3})",
                             R"({"ranges": [{"from": "a", "color": "#000000"}]})", R"({})"})
     {
         section.load(other.ctx, nlohmann::json::parse(bad), 1);

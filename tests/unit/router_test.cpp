@@ -299,6 +299,40 @@ TEST(Router, SameRoutesWithAnyNumberOfThreads)
     }
 }
 
+TEST(Router, LongNetsGoRoundAWallNearIt)
+{
+    // Column 300 has no tracks across, but for every 20th row.
+    Problem problem = grid(600, 60, 2, 10.0f);
+    for (std::uint32_t y = 0; y < 60; ++y)
+        if (y % 20 != 0)
+            problem.open[problem.at(0, 300, y)] = 0.0f;
+    add_net(problem, {{10, 30, 0, 0}, {590, 30, 0, 0}});
+    const auto solution = solve(problem);
+    ASSERT_TRUE(solution) << solution.error();
+    check(problem, *solution);
+    EXPECT_EQ(overflow(problem, *solution), 0.0);
+    EXPECT_EQ(wire_cells(solution->routes[0]), 580u + 2 * 10u);
+}
+
+TEST(Router, RandomLongNetsAreTreesThatFit)
+{
+    Problem problem = grid(200, 200, 4, 10.0f);
+    add_random_nets(problem, 3000, 150);
+    std::vector<Solution> solutions;
+    for (const std::size_t threads : {1, 8})
+    {
+        const oneapi::tbb::global_control limit(oneapi::tbb::global_control::max_allowed_parallelism, threads);
+        auto solution = solve(problem);
+        ASSERT_TRUE(solution) << solution.error();
+        solutions.push_back(std::move(*solution));
+    }
+    check(problem, solutions[0]);
+    EXPECT_GT(solutions[0].rounds.front().overflow, 0.0);
+    EXPECT_EQ(overflow(problem, solutions[0]), 0.0);
+    EXPECT_EQ(solutions[1].routes, solutions[0].routes);
+    EXPECT_EQ(solutions[1].used, solutions[0].used);
+}
+
 TEST(Router, SaysWhenALayerDirectionIsMissing)
 {
     Problem problem = grid(10, 10, 3, 10.0f);

@@ -15,17 +15,12 @@ static_assert(LE_EXTENSION_API_VERSION == 1, "grx targets extension API v1");
 
 namespace
 {
-    constexpr std::pair<grx::Shown, const char *> kShown[] = {{grx::Shown::WORST, "worst"}, {grx::Shown::HORIZONTAL, "horizontal"}, {grx::Shown::VERTICAL, "vertical"}};
-
-    // Whether the map is on isn't saved, nor a single layer: both are about
-    // the design that is open.
+    // Whether the map is on isn't saved, nor which layers it is of: both are
+    // about the design that is open.
     nlohmann::json save(le::ext::ExtensionContext &ctx)
     {
         const grx::MapSettings map = grx::map_settings(ctx);
         nlohmann::json section = {{"opacity", map.opacity}, {"ranges", nlohmann::json::array()}};
-        for (const auto &[shown, name] : kShown)
-            if (map.shown == shown)
-                section["shown"] = name;
         for (const grx::Range &range : map.ranges)
         {
             nlohmann::json each = {{"from", range.from}, {"color", std::format("#{:06x}", range.color)}, {"on", range.on}};
@@ -41,10 +36,6 @@ namespace
         grx::MapSettings map = grx::map_settings(ctx);
         if (const auto opacity = section.find("opacity"); opacity != section.end() && opacity->is_number())
             map.opacity = opacity->get<double>();
-        if (const auto found = section.find("shown"); found != section.end())
-            for (const auto &[shown, name] : kShown)
-                if (*found == name)
-                    map.shown = shown;
         if (const auto ranges = section.find("ranges"); ranges != section.end() && ranges->is_array())
         {
             map.ranges.clear();

@@ -58,32 +58,32 @@ namespace
         return true;
     }
 
-    bool shown_combo(grx::MapSettings &map, const grx::Congestion &congestion)
+    // A switch for each layer of the routing, and one for all of them, which
+    // shows a square while some are on.
+    bool layer_switches(grx::MapSettings &map, const grx::Congestion &congestion)
     {
-        static constexpr std::pair<grx::Shown, const char *> kShown[] = {
-            {grx::Shown::WORST, "Fullest layer"}, {grx::Shown::HORIZONTAL, "Horizontal layers together"}, {grx::Shown::VERTICAL, "Vertical layers together"}};
-        std::string now = map.layer;
-        for (const auto &[shown, label] : kShown)
-            if (map.shown == shown)
-                now = label;
-        bool changed = false;
-        if (!ImGui::BeginCombo("Show", now.c_str()))
-            return false;
-        for (const auto &[shown, label] : kShown)
-            if (ImGui::Selectable(label, map.shown == shown))
+        const auto hidden = [&](const std::string &layer) { return std::ranges::contains(map.hidden, layer); };
+        // CheckboxFlags draws the square for part of its flags.
+        unsigned int shown = 0, all = 0;
+        for (std::size_t i = 0; i < congestion.layers.size(); ++i)
+        {
+            all |= 1u << i;
+            shown |= hidden(congestion.layers[i].name) ? 0u : 1u << i;
+        }
+        const unsigned int before = shown;
+        ImGui::CheckboxFlags("All layers", &shown, all);
+        ImGui::Indent();
+        for (std::size_t i = 0; i < congestion.layers.size(); ++i)
+            ImGui::CheckboxFlags(congestion.layers[i].name.c_str(), &shown, 1u << i);
+        ImGui::Unindent();
+        for (std::size_t i = 0; i < congestion.layers.size(); ++i)
+            if ((shown ^ before) & 1u << i)
             {
-                map.shown = shown;
-                changed = true;
+                std::erase(map.hidden, congestion.layers[i].name);
+                if (!(shown & 1u << i))
+                    map.hidden.push_back(congestion.layers[i].name);
             }
-        for (const grx::Congestion::Layer &layer : congestion.layers)
-            if (ImGui::Selectable(layer.name.c_str(), map.shown == grx::Shown::LAYER && map.layer == layer.name))
-            {
-                map.shown = grx::Shown::LAYER;
-                map.layer = layer.name;
-                changed = true;
-            }
-        ImGui::EndCombo();
-        return changed;
+        return shown != before;
     }
 
     // The ranges, each with its switch, color, start, end and cell count.
@@ -205,9 +205,6 @@ namespace
 
         grx::MapSettings map = ctx.with_data<grx::State>([](const grx::State &state) { return state.map; });
         bool changed = ImGui::Checkbox("Show the map", &map.on);
-        changed |= shown_combo(map, window.result->congestion);
-        if (map.shown == grx::Shown::LAYER && std::ranges::find(window.result->congestion.layers, map.layer, &grx::Congestion::Layer::name) == window.result->congestion.layers.end())
-            ImGui::TextWrapped("%s", std::format("The last routing didn't use layer {}, so the map is empty.", map.layer).c_str());
         float opacity = float(map.opacity * 100.0);
         if (ImGui::SliderFloat("Opacity", &opacity, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
         {
@@ -215,6 +212,9 @@ namespace
             changed = true;
         }
         changed |= range_table(map, window);
+        ImGui::Separator();
+        ImGui::TextWrapped("A cell has the color of its fullest layer among these:");
+        changed |= layer_switches(map, window.result->congestion);
         if (!window.error.empty())
         {
             ImGui::PushStyleColor(ImGuiCol_Text, kWarning);
@@ -222,8 +222,10 @@ namespace
             ImGui::PopStyleColor();
         }
         if (changed)
-            if (const auto done = change_map(ctx, std::move(map)); !done)
-                window.error = done.error();
+        {
+            const auto done = change_map(ctx, std::move(map));
+            window.error = done ? "" : done.error();
+        }
     }
 }
 

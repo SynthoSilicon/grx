@@ -1,14 +1,15 @@
 #include "grx/router.hpp"
 
 #include "grx/steiner.hpp"
+#include "parallel.hpp"
 
-#include <oneapi/tbb/blocked_range.h>
 #include <oneapi/tbb/enumerable_thread_specific.h>
-#include <oneapi/tbb/parallel_for.h>
+#include <oneapi/tbb/parallel_for_each.h>
 #include <oneapi/tbb/task_arena.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -36,21 +37,15 @@ namespace grx
 
         std::int32_t parts(float tracks) { return std::int32_t(std::lround(tracks * kParts)); }
 
-        template <class Each>
-        void in_parallel(std::size_t count, std::size_t grain, const Each &each)
-        {
-            oneapi::tbb::this_task_arena::isolate([&] {
-                oneapi::tbb::parallel_for(oneapi::tbb::blocked_range<std::size_t>(0, count, grain), [&](const auto &range) {
-                    for (std::size_t i = range.begin(); i != range.end(); ++i)
-                        each(i);
-                });
-            });
-        }
-
         struct Box
         {
             std::uint32_t x1, y1, x2, y2; // all included
             std::uint32_t half_perimeter() const { return x2 - x1 + y2 - y1; }
+            bool holds(std::uint32_t x, std::uint32_t y) const { return x >= x1 && x <= x2 && y >= y1 && y <= y2; }
+            Box wider(std::uint32_t margin, const Problem &problem) const
+            {
+                return {x1 > margin ? x1 - margin : 0, y1 > margin ? y1 - margin : 0, std::min(x2 + margin, problem.columns - 1), std::min(y2 + margin, problem.rows - 1)};
+            }
         };
 
         // The grid's tracks in use, and what a wire or via costs in each cell.
@@ -96,6 +91,16 @@ namespace grx
                 for (const Piece &piece : route)
                     for_cells(piece, [&](std::size_t cell, std::size_t, int) { found |= overflow(cell) > 0.0f; });
                 return found;
+            }
+
+            /// Calls each(x, y) for the overfull cells of a route.
+            void for_overfull(const GridRoute &route, const auto &each) const
+            {
+                for (const Piece &piece : route)
+                    for_cells(piece, [&](std::size_t cell, std::size_t, int) {
+                        if (overflow(cell) > 0.0f)
+                            each(std::uint32_t(cell % problem_.cells() % problem_.columns), std::uint32_t(cell % problem_.cells() / problem_.columns));
+                    });
             }
 
             /// Makes overfull cells cost more from now on.
@@ -423,12 +428,22 @@ namespace grx
             std::vector<float> best_;
         };
 
+        // One of the parts of a net that a search has to join: all places with
+        // the same `group` are one part already.
+        struct Place
+        {
+            std::uint32_t group = 0;
+            GridTerminal at;
+        };
+
         // Looks for the cheapest way from what is joined of a net to its
-        // nearest terminal that isn't, through any cells of a box, until all are.
+        // nearest part that isn't, through any cells of a box, until all are.
         class SearchRouter
         {
         public:
-            void route(const Problem &problem, const Settings &settings, const Usage &usage, const GridNet &net, const Box &box, GridRoute &found)
+            /// Adds the pieces to `found`. The places are all in the box.
+            void join(const Problem &problem, const Settings &settings, const Usage &usage, const GridNet &net, const Box &box, std::span<const Place> places,
+                      GridRoute &found)
             {
                 box_ = box;
                 columns_ = box.x2 - box.x1 + 1;
@@ -445,15 +460,13 @@ namespace grx
                     wanted_.resize(count, 0);
                 }
                 ++net_run_;
-                found.clear();
 
-                const std::span terminals(problem.terminals.data() + net.first_terminal, net.terminal_count);
-                left_.assign(terminals.begin() + 1, terminals.end());
-                for (const GridTerminal &terminal : left_)
-                    for (std::uint32_t layer = terminal.low; layer <= terminal.high; ++layer)
-                        wanted_[node(terminal.x, terminal.y, layer)] = net_run_;
+                left_.assign(places.begin(), places.end());
+                for (const auto &[group, at] : left_)
+                    for (std::uint32_t layer = at.low; layer <= at.high; ++layer)
+                        wanted_[node(at.x, at.y, layer)] = net_run_;
                 tree_.clear();
-                take(terminals.front(), found);
+                take(places.front().group, found);
                 const Tracks &tracks = problem.tracks[net.tracks];
                 while (!left_.empty())
                     join_nearest(problem, settings, usage, tracks, found);
@@ -492,27 +505,34 @@ namespace grx
                 tree_.push_back(node);
             }
 
-            // Joins a terminal's own layers.
-            void take(const GridTerminal &terminal, GridRoute &found)
+            // Joins all places of a group, each with its own layers.
+            void take(std::uint32_t group, GridRoute &found)
             {
-                for (std::uint32_t layer = terminal.low; layer <= terminal.high; ++layer)
+                for (const Place &place : left_)
                 {
-                    const std::uint32_t at = node(terminal.x, terminal.y, layer);
-                    wanted_[at] = 0;
-                    add_to_tree(at);
+                    if (place.group != group)
+                        continue;
+                    const GridTerminal &at = place.at;
+                    for (std::uint32_t layer = at.low; layer <= at.high; ++layer)
+                    {
+                        const std::uint32_t joined = node(at.x, at.y, layer);
+                        wanted_[joined] = 0;
+                        add_to_tree(joined);
+                    }
+                    if (at.low < at.high)
+                        found.push_back({at.x, at.y, at.x, at.y, at.low, at.high});
                 }
-                if (terminal.low < terminal.high)
-                    found.push_back({terminal.x, terminal.y, terminal.x, terminal.y, terminal.low, terminal.high});
+                std::erase_if(left_, [&](const Place &place) { return place.group == group; });
             }
 
             void join_nearest(const Problem &problem, const Settings &settings, const Usage &usage, const Tracks &tracks, GridRoute &found)
             {
                 ++search_;
-                // No way is shorter than straight to the terminals' box.
+                // No way is shorter than straight to the box of what is left.
                 Box targets{std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max(), 0, 0};
-                for (const GridTerminal &terminal : left_)
-                    targets = {std::min<std::uint32_t>(targets.x1, terminal.x), std::min<std::uint32_t>(targets.y1, terminal.y),
-                               std::max<std::uint32_t>(targets.x2, terminal.x), std::max<std::uint32_t>(targets.y2, terminal.y)};
+                for (const auto &[group, at] : left_)
+                    targets = {std::min<std::uint32_t>(targets.x1, at.x), std::min<std::uint32_t>(targets.y1, at.y), std::max<std::uint32_t>(targets.x2, at.x),
+                               std::max<std::uint32_t>(targets.y2, at.y)};
                 const float least = *std::min_element(tracks.begin() + lowest_, tracks.begin() + lowest_ + layers_);
                 const auto beyond = [](std::uint32_t at, std::uint32_t low, std::uint32_t high) { return at < low ? low - at : at > high ? at - high : 0; };
                 const auto remaining = [&](std::uint32_t x, std::uint32_t y) { return least * float(beyond(x, targets.x1, targets.x2) + beyond(y, targets.y1, targets.y2)); };
@@ -571,13 +591,12 @@ namespace grx
                 }
             }
 
-            // Writes the way back from a terminal, a piece for each straight
-            // part, and joins the terminal.
+            // Writes the way back from where a group was reached, a piece for
+            // each straight part, and joins the group.
             void trace(std::uint32_t at, std::uint32_t x, std::uint32_t y, std::uint32_t layer, GridRoute &found)
             {
-                const auto reached = std::ranges::find_if(left_, [&](const GridTerminal &terminal) { return terminal.x == x && terminal.y == y; });
-                const GridTerminal terminal = *reached;
-                left_.erase(reached);
+                const std::uint32_t group =
+                    std::ranges::find_if(left_, [&](const Place &place) { return place.at.x == x && place.at.y == y && place.at.low <= layer && layer <= place.at.high; })->group;
                 add_to_tree(at);
                 while (from_[at] != START)
                 {
@@ -602,7 +621,7 @@ namespace grx
                     found.push_back({small(std::min(x, end_x)), small(std::min(y, end_y)), small(std::max(x, end_x)), small(std::max(y, end_y)),
                                      std::uint8_t(std::min(layer, end_layer)), std::uint8_t(std::max(layer, end_layer))});
                 }
-                take(terminal, found);
+                take(group, found);
             }
 
             Box box_{};
@@ -614,13 +633,134 @@ namespace grx
             std::vector<float> cost_;
             std::vector<std::uint8_t> from_;
             std::vector<std::uint32_t> tree_;
-            std::vector<GridTerminal> left_;
+            std::vector<Place> left_;
             std::vector<Entry> queue_;
+        };
+
+        // The parts of a net's route that go through overfull cells, taken out and
+        // found again. A long net would otherwise search a large part of the
+        // die for every place it is overfull in, and keep all others waiting.
+        class PartRouter
+        {
+        public:
+            /// Boxes around the overfull cells of a route, up to kWindow cells
+            /// each way and `margin` more on each side.
+            static std::vector<Box> windows(const Problem &problem, const Usage &usage, const GridRoute &route, std::uint32_t margin)
+            {
+                std::vector<Box> found;
+                usage.for_overfull(route, [&](std::uint32_t x, std::uint32_t y) {
+                    for (Box &box : found)
+                    {
+                        const Box larger{std::min(box.x1, x), std::min(box.y1, y), std::max(box.x2, x), std::max(box.y2, y)};
+                        if (larger.x2 - larger.x1 >= kWindow || larger.y2 - larger.y1 >= kWindow)
+                            continue;
+                        box = larger;
+                        return;
+                    }
+                    found.push_back({x, y, x, y});
+                });
+                for (Box &box : found)
+                    box = box.wider(margin, problem);
+                return found;
+            }
+
+            /// Routes what is in a window again and changes the usage there. The
+            /// route joins the same terminals after it, but may have loops and
+            /// ends that lead nowhere.
+            void route(const Problem &problem, const Settings &settings, Usage &usage, SearchRouter &search, const GridNet &net, const Box &window, GridRoute &route)
+            {
+                cut(route, window);
+                if (!usage.overfull(inside_))
+                    return; // it was before others moved
+                find_places(std::span(problem.terminals.data() + net.first_terminal, net.terminal_count), window);
+                usage.count(inside_, net.tracks, -1);
+                found_.clear();
+                if (!places_.empty())
+                    search.join(problem, settings, usage, net, window, places_, found_);
+                usage.count(found_, net.tracks, 1);
+                route = outside_;
+                route.insert(route.end(), found_.begin(), found_.end());
+            }
+
+        private:
+            static constexpr std::uint32_t kWindow = 48;
+
+            // Splits the route where it goes into the window. A piece along the
+            // window's edge is inside.
+            void cut(const GridRoute &route, const Box &window)
+            {
+                inside_.clear();
+                outside_.clear();
+                for (const Piece &piece : route)
+                {
+                    Piece part = piece;
+                    part.x1 = std::uint16_t(std::max<std::uint32_t>(piece.x1, window.x1));
+                    part.y1 = std::uint16_t(std::max<std::uint32_t>(piece.y1, window.y1));
+                    part.x2 = std::uint16_t(std::min<std::uint32_t>(piece.x2, window.x2));
+                    part.y2 = std::uint16_t(std::min<std::uint32_t>(piece.y2, window.y2));
+                    if (part.x1 > part.x2 || part.y1 > part.y2 || (!piece.via() && part.cells() == 0))
+                    {
+                        outside_.push_back(piece);
+                        continue;
+                    }
+                    inside_.push_back(part);
+                    if (Piece before = piece; before.x2 = part.x1, before.y2 = part.y1, before.cells() > 0)
+                        outside_.push_back(before);
+                    if (Piece after = piece; after.x1 = part.x2, after.y1 = part.y2, after.cells() > 0)
+                        outside_.push_back(after);
+                }
+            }
+
+            // Where the window has terminals or the rest of the route comes to
+            // its edge. Places that are joined outside it are one group.
+            void find_places(std::span<const GridTerminal> terminals, const Box &window)
+            {
+                // Terminals are joined to the route like pieces of it.
+                parts_ = outside_;
+                for (const GridTerminal &at : terminals)
+                    if (window.holds(at.x, at.y))
+                        parts_.push_back({at.x, at.y, at.x, at.y, at.low, at.high});
+                // By their left ends, so that each is held just against those
+                // that start before it ends: a net can have thousands.
+                std::ranges::stable_sort(parts_, {}, &Piece::x1);
+                group_.resize(parts_.size());
+                std::iota(group_.begin(), group_.end(), 0u);
+                const auto first = [&](std::uint32_t part) {
+                    while (group_[part] != part)
+                        part = group_[part] = group_[group_[part]];
+                    return part;
+                };
+                for (std::uint32_t a = 0; a < parts_.size(); ++a)
+                    for (std::uint32_t b = a + 1; b < parts_.size() && parts_[b].x1 <= parts_[a].x2; ++b)
+                        if (touch(parts_[a], parts_[b]))
+                            if (const std::uint32_t one = first(a), other = first(b); one != other)
+                                group_[std::max(one, other)] = std::min(one, other);
+                places_.clear();
+                for (std::uint32_t i = 0; i < parts_.size(); ++i)
+                {
+                    const Piece &part = parts_[i];
+                    // What is outside has just an end in the window, if anything.
+                    if (window.holds(part.x1, part.y1))
+                        places_.push_back({first(i), {part.x1, part.y1, part.layer1, part.layer2}});
+                    else if (window.holds(part.x2, part.y2))
+                        places_.push_back({first(i), {part.x2, part.y2, part.layer1, part.layer2}});
+                }
+            }
+
+            static bool touch(const Piece &a, const Piece &b)
+            {
+                return a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2 && a.layer1 <= b.layer2 && b.layer1 <= a.layer2;
+            }
+
+            GridRoute inside_, outside_, found_;
+            std::vector<Piece> parts_; // a terminal of one layer has no length
+            std::vector<std::uint32_t> group_;
+            std::vector<Place> places_;
         };
 
         // Puts nets that touch the same squares of the grid in order, and the
         // others side by side: calls each(net) for a net after all those before
-        // it in `nets` whose box shares a square with its own.
+        // it in `nets` that have a box which shares a square with one of its own.
         class Schedule
         {
         public:
@@ -629,32 +769,50 @@ namespace grx
             {
             }
 
-            void run(std::span<const std::uint32_t> nets, const auto &box_of, const auto &each)
+            /// `boxes_of` gives a net's boxes.
+            void run(std::span<const std::uint32_t> nets, const auto &boxes_of, const auto &each)
             {
-                std::ranges::fill(last_, 0u);
-                std::vector<std::vector<std::uint32_t>> levels;
-                for (const std::uint32_t net : nets)
-                {
-                    const Box box = box_of(net);
-                    std::uint32_t level = 0;
-                    const auto squares = [&](const auto &visit) {
+                // Each net waits for the last one before it in every square.
+                std::ranges::fill(last_, kNone);
+                std::vector<std::uint32_t> before(nets.size(), 0), first(nets.size(), kNone);
+                std::vector<Waiting> waiting; // a list for each net, from `first`
+                for (std::uint32_t i = 0; i < nets.size(); ++i)
+                    for (const Box &box : boxes_of(nets[i]))
                         for (std::uint32_t y = box.y1 / kSquare; y <= box.y2 / kSquare; ++y)
                             for (std::uint32_t x = box.x1 / kSquare; x <= box.x2 / kSquare; ++x)
-                                visit(last_[std::size_t(y) * columns_ + x]);
-                    };
-                    squares([&](std::uint32_t last) { level = std::max(level, last); });
-                    squares([&](std::uint32_t &last) { last = level + 1; });
-                    if (levels.size() <= level)
-                        levels.emplace_back();
-                    levels[level].push_back(net);
-                }
-                for (const std::vector<std::uint32_t> &level : levels)
-                    in_parallel(level.size(), 4, [&](std::size_t i) { each(level[i]); });
+                            {
+                                const std::uint32_t last = std::exchange(last_[std::size_t(y) * columns_ + x], i);
+                                // Once is enough for squares that share the net before.
+                                if (last == kNone || last == i || (first[last] != kNone && waiting[first[last]].net == i))
+                                    continue;
+                                waiting.push_back({i, std::exchange(first[last], std::uint32_t(waiting.size()))});
+                                ++before[i];
+                            }
+                std::vector<std::uint32_t> ready;
+                for (std::uint32_t i = 0; i < nets.size(); ++i)
+                    if (before[i] == 0)
+                        ready.push_back(i);
+                oneapi::tbb::this_task_arena::isolate([&] {
+                    oneapi::tbb::parallel_for_each(ready, [&](std::uint32_t i, oneapi::tbb::feeder<std::uint32_t> &more) {
+                        each(nets[i]);
+                        for (std::uint32_t at = first[i]; at != kNone; at = waiting[at].next)
+                            if (std::atomic_ref(before[waiting[at].net]).fetch_sub(1, std::memory_order_acq_rel) == 1)
+                                more.add(waiting[at].net);
+                    });
+                });
             }
 
         private:
+            static constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+            struct Waiting
+            {
+                std::uint32_t net; // by its place in the order
+                std::uint32_t next;
+            };
+
             std::uint32_t columns_;
-            std::vector<std::uint32_t> last_; // the level after that of the last net in each square
+            std::vector<std::uint32_t> last_; // the last net in each square, by its place in the order
         };
 
         std::expected<void, std::string> check(const Problem &problem)
@@ -804,12 +962,22 @@ namespace grx
 
         const auto finish_round = [&](std::size_t nets) {
             Round round{.nets = nets};
-            for (std::size_t cell = 0; cell < problem.open.size(); ++cell)
-                if (const float over = usage.overflow(cell); over > 0.0f)
-                {
-                    ++round.overfull_cells;
-                    round.overflow += over;
-                }
+            // Added up in the same parts and order with any number of threads.
+            constexpr std::size_t kPart = 1 << 16;
+            std::vector<std::pair<std::size_t, double>> parts((problem.open.size() + kPart - 1) / kPart);
+            in_parallel(parts.size(), 1, [&](std::size_t part) {
+                for (std::size_t cell = part * kPart; cell < std::min((part + 1) * kPart, problem.open.size()); ++cell)
+                    if (const float over = usage.overflow(cell); over > 0.0f)
+                    {
+                        ++parts[part].first;
+                        parts[part].second += over;
+                    }
+            });
+            for (const auto &[cells, overflow] : parts)
+            {
+                round.overfull_cells += cells;
+                round.overflow += overflow;
+            }
             solution.rounds.push_back(round);
             if (progress)
                 progress(round);
@@ -827,7 +995,7 @@ namespace grx
             });
             oneapi::tbb::enumerable_thread_specific<PatternRouter> routers([&] { return PatternRouter(problem, settings, usage); });
             // No way leaves the terminals' box.
-            schedule.run(all, [&](std::uint32_t i) { return boxes[i]; }, [&](std::uint32_t i) {
+            schedule.run(all, [&](std::uint32_t i) { return std::span(&boxes[i], 1); }, [&](std::uint32_t i) {
                 const GridNet &net = problem.nets[i];
                 GridRoute route = routers.local().route(net, trees[i]);
                 detail::tidy(route, terminals_of(net).data(), net.terminal_count);
@@ -837,10 +1005,21 @@ namespace grx
         }
         double least = finish_round(all.size());
 
+        // Nets too long to be searched for as a whole.
+        constexpr std::uint32_t kLong = 128;
+        const auto is_long = [&](std::uint32_t net) { return boxes[net].half_perimeter() > kLong; };
+
         // What the routes changed since the best round were in it.
         std::vector<std::pair<std::uint32_t, GridRoute>> best;
         std::vector<char> in_best(problem.nets.size());
-        oneapi::tbb::enumerable_thread_specific<SearchRouter> searches;
+        struct Routers
+        {
+            SearchRouter search;
+            PartRouter part;
+            std::vector<Place> places;
+        };
+        oneapi::tbb::enumerable_thread_specific<Routers> routers;
+        std::vector<std::vector<Box>> windows(problem.nets.size());
         // The search ends when so many rounds together don't take away a fair share
         // of the overflow: what's left has nowhere to go.
         constexpr std::size_t kPatience = 4;
@@ -871,20 +1050,49 @@ namespace grx
                 }
             usage.next_round();
             // Room to go round, more each time.
-            const auto around = [&](std::uint32_t net) {
-                const Box &box = boxes[net];
-                const std::uint32_t margin = std::uint32_t(4 + 3 * round) + box.half_perimeter() / 8;
-                return Box{box.x1 > margin ? box.x1 - margin : 0, box.y1 > margin ? box.y1 - margin : 0, std::min(box.x2 + margin, problem.columns - 1),
-                           std::min(box.y2 + margin, problem.rows - 1)};
-            };
-            schedule.run(again, around, [&](std::uint32_t i) {
+            in_parallel(again.size(), 16, [&](std::size_t i) {
+                const std::uint32_t net = again[i];
+                const std::uint32_t margin = std::uint32_t(4 + 3 * round);
+                if (is_long(net))
+                    windows[net] = PartRouter::windows(problem, usage, solution.routes[net], margin);
+                else
+                    windows[net].assign(1, boxes[net].wider(margin + boxes[net].half_perimeter() / 8, problem));
+            });
+            schedule.run(again, [&](std::uint32_t i) { return std::span(windows[i]); }, [&](std::uint32_t i) {
                 const GridNet &net = problem.nets[i];
                 GridRoute &route = solution.routes[i];
+                Routers &own = routers.local();
+                if (is_long(i))
+                {
+                    for (const Box &window : windows[i])
+                        own.part.route(problem, settings, usage, own.search, net, window, route);
+                    return;
+                }
                 usage.count(route, net.tracks, -1);
-                searches.local().route(problem, settings, usage, net, around(i), route);
+                own.places.clear();
+                for (const GridTerminal &terminal : terminals_of(net))
+                    own.places.push_back({std::uint32_t(own.places.size()), terminal});
+                route.clear();
+                own.search.join(problem, settings, usage, net, windows[i].front(), own.places, route);
                 detail::tidy(route, terminals_of(net).data(), net.terminal_count);
                 usage.count(route, net.tracks, 1);
             });
+            // Loops that new parts closed can be anywhere on a long route, so
+            // they are taken out when no other net is being routed.
+            std::vector<GridRoute> tidied(again.size());
+            in_parallel(again.size(), 16, [&](std::size_t i) {
+                if (!is_long(again[i]))
+                    return;
+                tidied[i] = solution.routes[again[i]];
+                detail::tidy(tidied[i], terminals_of(problem.nets[again[i]]).data(), problem.nets[again[i]].terminal_count);
+            });
+            for (std::size_t i = 0; i < again.size(); ++i)
+                if (GridRoute &route = solution.routes[again[i]]; is_long(again[i]) && tidied[i] != route)
+                {
+                    usage.count(route, problem.nets[again[i]].tracks, -1);
+                    route = std::move(tidied[i]);
+                    usage.count(route, problem.nets[again[i]].tracks, 1);
+                }
             const double overflow = finish_round(again.size());
             if (overflow < least)
             {
