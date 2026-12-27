@@ -1,0 +1,14 @@
+[extension]
+name = "grx"
+version = "0.1.0"
+prefix = "Grx"
+description = "Global routing of placed designs, with a congestion map"
+
+[compatibility]
+layout_engine = ">=0.3, <0.4"
+extension_api = 1
+
+[contents]
+cmake = "le_extension.cmake"
+tcl_procs = ["tcl/grx.tcl"]
+tcl_tests = ["tests/tcl/grx_test.tcl"]
